@@ -1,0 +1,69 @@
+# =====================================================================================
+# noosura_rust -- NOOSURA_CORE Part 2 of 19
+# Zero-copy Rayon geometry kernels exposed to Python through PyO3 + rust-numpy.
+#
+# Build / verify (run from D:\aura with the project venv active so PyO3 finds Python):
+#   cargo test --manifest-path noosura/native_rust/Cargo.toml
+#   maturin develop --release --manifest-path noosura/native_rust/Cargo.toml
+#   python -c "import noosura_rust; print(noosura_rust.__version__)"
+#
+# Without an activated venv, point PyO3 at the interpreter explicitly:
+#   PowerShell:  $env:PYO3_PYTHON = "D:\aura\venv\Scripts\python.exe"
+#
+# Python-free kernel tests (no interpreter needed at build or run time):
+#   cargo test --manifest-path noosura/native_rust/Cargo.toml --no-default-features
+#
+# Version policy: pyo3 and numpy (rust-numpy) must share the same 0.x line.  The 0.25
+# line is pinned because `extension-module` is a first-class feature there and
+# `Python::allow_threads` is not deprecated.  When moving to >= 0.26 rename
+# `allow_threads` -> `detach`; from 0.30 on `extension-module` is deprecated upstream
+# (maturin >= 1.9.4 sets the linking mode itself) and should be dropped.
+# =====================================================================================
+
+[package]
+name = "noosura_rust"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "NOOSURA zero-copy geometry kernels: manifold repair, heat-method geodesics, 4-RoSy frame fields, BVH signed distance."
+readme = false
+publish = false
+
+[lib]
+name = "noosura_rust"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+# A cdylib cannot host doctests; all examples in the docs are illustrative text blocks.
+doctest = false
+
+[features]
+default = ["python"]
+# PyO3 / NumPy binding layer.  The numerical kernels themselves are plain Rust, so
+# `--no-default-features` builds and tests them without any Python toolchain.
+python = ["dep:pyo3", "dep:numpy"]
+
+[dependencies]
+# Python bindings.  `extension-module` stops PyO3 from linking libpython on Unix so the
+# resulting shared object can be imported by any compatible interpreter.
+pyo3 = { version = "0.25", features = ["extension-module"], optional = true }
+# rust-numpy: zero-copy views over NumPy float32 / int64 buffers.
+numpy = { version = "0.25", optional = true }
+# Lock-free data parallelism (work-stealing pool, parallel iterators, parallel sort).
+rayon = "1.10"
+# Small dense linear algebra (Cholesky least squares, symmetric eigen-decomposition).
+nalgebra = { version = "0.33", default-features = false, features = ["std"] }
+# 3D vector math: `DVec3` for exact f64 geometry, SIMD-backed `Vec3A` for BVH traversal.
+glam = "0.30"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = false
+strip = "symbols"
+# Unwinding must stay enabled: PyO3 converts Rust panics into Python `PanicException`
+# instead of aborting the interpreter.
+panic = "unwind"
+
+# Keeps this crate its own workspace root even if D:\aura later gains a Cargo workspace.
+[workspace]
