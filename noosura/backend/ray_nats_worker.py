@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio, contextlib, dataclasses, gc, importlib.util, json, logging, os, re, socket, sys, threading, time, uuid
+import urllib.parse
+import urllib.request
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,6 +35,7 @@ REJECT = frozenset({"FileNotFoundError", "PermissionError", "ValueError", "Firew
 TRANSIENT = frozenset({"ConnectionError", "TimeoutError", "MemoryError", "OutOfMemoryError", "OSError"})
 OUTCOME_KEYS = ("task_id", "status", "ok", "error", "elapsed_s", "artifacts", "backend", "worker", "attempts", "retryable")
 TASK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+MESH_EXTS = frozenset({".glb", ".gltf", ".fbx", ".obj", ".stl", ".ply", ".dae", ".usd", ".usda", ".usdc", ".usdz", ".zip"})
 VRAM_GUARD_GIB, MAX_EVENT_BYTES, RAY_QUEUE, TERMINAL_KEEP, CONNECT_TIMEOUT_S, RAY_APP = 8.0, 900_000, 4096, 4096, 2.0, "noosura-studio"
 Event = Dict[str, Any]
 
@@ -75,6 +78,50 @@ def _cuda_torch() -> Any:
     except Exception as exc:
         LOG.debug("torch/cuda unavailable: %s", exc)
         return None
+
+
+def _resolve_device(raw: str) -> str:
+    """Normalize a device selector: blank/auto/default/none fall back to CUDA when available, else CPU."""
+    value = (raw or "").strip()
+    if value.lower() in ("", "auto", "default", "none"):
+        return "cuda" if _cuda_torch() is not None else "cpu"
+    return value
+
+
+def _parse_host_port(address: str) -> Tuple[str, int]:
+    """Extract (host, port) from nats://host:port, ray://host:port, or host:port; ('', 0) when unparseable."""
+    addr = str(address or "")
+    if "://" in addr:
+        addr = addr.split("://", 1)[1]
+    host_port = addr.split("/", 1)[0].split("?", 1)[0]
+    if host_port.startswith("["):
+        if "]" not in host_port:
+            return "", 0
+        host = host_port[1:host_port.index("]")]
+        rest = host_port[host_port.index("]") + 1:]
+        port_s = rest[1:] if rest.startswith(":") else ""
+    elif host_port.count(":") == 1:
+        host, _, port_s = host_port.rpartition(":")
+    else:
+        return "", 0
+    try:
+        return host, int(port_s)
+    except ValueError:
+        return "", 0
+
+
+def _tcp_reachable(address: str, timeout: float = 0.5) -> bool:
+    """Cheap TCP pre-flight probe; unparseable/'auto' addresses are treated as reachable (let the client decide)."""
+    if not address or str(address).strip().lower() in ("auto", "none", "local"):
+        return True
+    host, port = _parse_host_port(address)
+    if not host or not port:
+        return True
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
 
 
 def release_vram() -> None:
@@ -140,13 +187,18 @@ class S3Settings:
     secret_key: str = field(default="", repr=False)
     bucket: str = ""
     prefix: str = "noosura"
+    region: str = ""
 
     @classmethod
     def from_env(cls) -> "S3Settings":
         acct = _env("R2_ACCOUNT_ID")
         endpoint = _env("R2_ENDPOINT_URL", "NOOSURA_S3_ENDPOINT", default=f"https://{acct}.r2.cloudflarestorage.com" if acct else "")
-        return cls(endpoint, _env("R2_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID"), _env("R2_SECRET_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY"),
-                   _env("R2_BUCKET_NAME", "NOOSURA_S3_BUCKET"), _env("NOOSURA_S3_PREFIX", default="noosura").strip("/"))
+        return cls(endpoint,
+                   _env("R2_ACCESS_KEY_ID", "NOOSURA_S3_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID"),
+                   _env("R2_SECRET_ACCESS_KEY", "NOOSURA_S3_SECRET_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY"),
+                   _env("R2_BUCKET_NAME", "NOOSURA_S3_BUCKET", "AWS_S3_BUCKET"),
+                   _env("NOOSURA_S3_PREFIX", default="noosura").strip("/"),
+                   _env("NOOSURA_S3_REGION", "AWS_DEFAULT_REGION"))
 
     @property
     def configured(self) -> bool:
@@ -201,7 +253,7 @@ class WorkerConfig:
         dev = _env("NOOSURA_DEVICE", "TORCH_DEVICE", "DEVICE", default="")
         if dev:
             so = dict(overrides.get("studio_overrides") or {})
-            so.setdefault("device", dev)
+            so.setdefault("device", _resolve_device(dev))
             overrides["studio_overrides"] = so
         return cls().with_overrides(**{**env, **overrides})
 
@@ -311,7 +363,7 @@ class ObjectStore:
             if self._client is None:
                 self._client = boto3.client(
                     "s3", endpoint_url=self.s3.endpoint or None, aws_access_key_id=self.s3.access_key,
-                    aws_secret_access_key=self.s3.secret_key, region_name=_env("NOOSURA_S3_REGION", "AWS_DEFAULT_REGION", default="auto"),
+                    aws_secret_access_key=self.s3.secret_key, region_name=self.s3.region or "auto",
                     config=BotoConfig(signature_version="s3v4", retries={"max_attempts": 5, "mode": "standard"}))
             return self._client
 
@@ -339,7 +391,10 @@ class StudioExecutor:
         kw: Dict[str, Any] = {"out_dir": self.cfg.out_dir, "tiny": bool(self.cfg.tiny)}
         if self.cfg.s3.bucket:
             kw["r2_bucket"] = self.cfg.s3.bucket
-        return StudioAutomator(**{**kw, **self.cfg.studio_overrides})
+        so = dict(self.cfg.studio_overrides)
+        if "device" in so:
+            so["device"] = _resolve_device(str(so["device"]))
+        return StudioAutomator(**{**kw, **so})
 
     def produce(self, source: Any, name: str, overrides: Mapping[str, Any]) -> Dict[str, Any]:
         with self._lock:
@@ -387,7 +442,9 @@ class TaskRunner:
                     payload: Optional[Dict[str, Any]] = None) -> None:
         await self._sink(make_event(spec["task_id"], kind, stage, progress, message, payload, self.cfg.worker_id))
 
-    def _materialize(self, source: Any) -> Any:
+    def _materialize(self, source: Any, spec: Mapping[str, Any]) -> Any:
+        if isinstance(source, str) and source.startswith(("http://", "https://")):
+            return self._download(source, spec)
         if isinstance(source, Mapping):
             try:
                 v, f = np.asarray(source["vertices"], dtype=np.float64), np.asarray(source["faces"], dtype=np.int64)
@@ -400,6 +457,21 @@ class TaskRunner:
         if not path.exists():
             raise FileNotFoundError(str(path))
         return str(path)
+
+    def _download(self, url: str, spec: Mapping[str, Any]) -> str:
+        parsed = urllib.parse.urlparse(url)
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", Path(parsed.path).name).strip("._")[:128] or "download"
+        ext = Path(safe_name).suffix.lower()
+        if ext not in MESH_EXTS:
+            raise ValueError(f"unsupported download extension: {ext or '(none)'}")
+        dest_dir = Path(self.cfg.out_dir) / "downloads"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / f"{spec['task_id']}_{safe_name}"
+        request = urllib.request.Request(url, headers={"User-Agent": "noosura-worker/1.0"})
+        with urllib.request.urlopen(request, timeout=120) as resp, open(dest, "wb") as fh:
+            while chunk := resp.read(1 << 20):
+                fh.write(chunk)
+        return str(dest)
 
     async def _produce(self, spec: Mapping[str, Any], source: Any, job_dir: Path, t0: float) -> Dict[str, Any]:
         name = re.sub(r"[^A-Za-z0-9_.-]", "_", spec["name"] or spec["task_id"]).strip("._")[:64] or "asset"
@@ -442,7 +514,7 @@ class TaskRunner:
         await self._emit(spec, "started", "start", 0.0, f"attempt {spec['attempt']} on {wid}")
         try:
             job_dir.mkdir(parents=True, exist_ok=True)
-            result = await self._produce(spec, await asyncio.to_thread(self._materialize, spec["source"]), job_dir, t0)
+            result = await self._produce(spec, await asyncio.to_thread(self._materialize, spec["source"], spec), job_dir, t0)
             stages = result.get("stages") or []
             if isinstance(stages, Mapping):
                 stages = [{"name": k, **(v if isinstance(v, Mapping) else {"detail": v})} for k, v in stages.items()]
@@ -612,6 +684,10 @@ class NoosuraWorkerService:
                 raise RuntimeError("nats-py is not installed")
             self.notes["nats"] = "disabled" if mode == "off" else "nats-py not installed"
             return
+        if mode == "auto" and not _tcp_reachable(self.cfg.nats_url):
+            LOG.warning("NATS endpoint unreachable (%s); single-node asyncio fallback", self.cfg.nats_url)
+            self.notes["nats"] = f"unreachable: {self.cfg.nats_url}"
+            return
         try:
             self.nc = await asyncio.wait_for(nats.connect(servers=[self.cfg.nats_url], name=self.cfg.worker_id, connect_timeout=CONNECT_TIMEOUT_S,
                                                           max_reconnect_attempts=-1, reconnect_time_wait=2), timeout=2 * CONNECT_TIMEOUT_S + 1.0)
@@ -638,8 +714,15 @@ class NoosuraWorkerService:
 
     async def _start_ray(self) -> None:
         mode = self.cfg.ray_mode
-        if mode == "off" or (mode == "auto" and not (self.cfg.ray_address or os.environ.get("RAY_ADDRESS"))):
-            self.notes["ray"] = "disabled" if mode == "off" else "no Ray cluster address"
+        address = self.cfg.ray_address or os.environ.get("RAY_ADDRESS", "")
+        if mode == "off":
+            self.notes["ray"] = "disabled"
+            return
+        if mode == "auto" and not address:
+            self.notes["ray"] = "no Ray cluster address"
+            return
+        if mode == "auto" and not _tcp_reachable(address):
+            self.notes["ray"] = f"Ray address unreachable: {address}"
             return
         if not RayBackend.available():
             if mode == "on":

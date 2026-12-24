@@ -6,7 +6,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 WORKDIR /app
 
-# تثبيت مكتبات النظام الأساسية للـ 3D والملفات
+# تثبيت مكتبات النظام الأساسية للـ 3D والعمليات الهندسية
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git curl libgl1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
@@ -15,11 +15,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN grep -vE '^(pyqt5|moderngl|polyscope|dearpygui|pyembree|cadquery-ocp)' requirements.txt > req_cloud.txt && \
     (pip install -r req_cloud.txt || true) && \
-    pip install fastapi uvicorn boto3 python-multipart pydantic-settings einops safetensors trimesh pygltflib usd-core scipy
+    pip install runpod fastapi uvicorn boto3 python-multipart pydantic-settings einops safetensors trimesh pygltflib usd-core scipy
 
 # نسخ كامل كود المشروع
 COPY . .
 
 EXPOSE 8080
 
-CMD ["python3", "-u", "-m", "noosura.backend.main"]
+CMD ["python3", "-u", "-m", "noosura.backend.entrypoint"]

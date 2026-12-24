@@ -189,6 +189,18 @@ def _release_gpu() -> None:
         log.debug("release_vram skipped: %s", exc)
 
 
+@lru_cache(maxsize=1)
+def _device_status() -> Dict[str, Any]:
+    """Resolve accelerator status (cuda vs cpu) once per process for /healthz."""
+    try:
+        import torch
+        if torch.cuda.is_available():
+            return {"device": "cuda", "name": torch.cuda.get_device_name(0), "count": torch.cuda.device_count()}
+        return {"device": "cpu", "count": 0}
+    except Exception as exc:
+        return {"device": "cpu", "error": str(exc)[:100]}
+
+
 @dataclasses.dataclass(frozen=True)
 class S3Env:
     """R2 / S3 settings from environment with dependency-free SigV4 query presigning."""
@@ -693,7 +705,10 @@ def create_app(ctx: Optional[Backend] = None) -> FastAPI:
     @app.get("/healthz")
     async def healthz() -> Dict[str, Any]:
         return {"status": "ok", "service": "noosura-backend", "version": __version__, "uptime_s": round(time.time() - ctx.started, 1),
-                "worker": "ready" if ctx.service is not None else "unavailable", "r2": ctx.s3.enabled, "active_jobs": ctx.active_count()}
+                "device": _device_status(),
+                "worker": "ready" if ctx.service is not None else "unavailable",
+                "worker_error": ctx.worker_error or None,
+                "r2": ctx.s3.enabled, "active_jobs": ctx.active_count()}
 
     @app.api_route("/ping", methods=["GET", "POST", "HEAD"])
     async def ping() -> Dict[str, Any]:
@@ -730,14 +745,26 @@ def create_app(ctx: Optional[Backend] = None) -> FastAPI:
         if not _ID_RE.fullmatch(job_id):
             raise HTTPException(422, {"error": "invalid_job_id"})
         rec = await ctx.get(job_id)
-        if rec is not None and rec.status != "awaiting_upload":
+        if rec is not None:
+            if rec.status in ("queued", "processing", "completed"):
+                # Idempotent replay: a previous presign-upload -> process-r2 already ran (or is running).
+                return rec.public(full=True)
+            if rec.status == "awaiting_upload" and rec.key == key:
+                # Upload just landed: transition synchronously so a retry sees an active job,
+                # never re-launching a duplicate task or raising a false key_mismatch.
+                need_capacity()
+                rec.status, rec.stage = "queued", "queued"
+                rec.name = _job_name(body.name, filename) if body.name else rec.name
+                rec.key = key
+                await ctx.persist(rec)
+                ctx.launch(rec, None, overrides, key=key, dest=ctx.uploads / job_id / filename)
+                return rec.public(full=False)
+            if rec.status == "awaiting_upload" and rec.key != key:
+                raise HTTPException(409, {"error": "key_mismatch", "job_id": job_id})
+            # Terminal (failed/rejected) job: return idempotently, never a false 409.
             return rec.public(full=False)
-        if rec is not None and rec.key != key:
-            raise HTTPException(409, {"error": "key_mismatch", "job_id": job_id})
         need_capacity()
-        rec = rec or ctx.add(Job(job_id=job_id, name=_job_name(body.name, filename), key=key))
-        rec.name = _job_name(body.name, filename) if body.name else rec.name
-        rec.key = key
+        rec = ctx.add(Job(job_id=job_id, name=_job_name(body.name, filename), key=key))
         ctx.launch(rec, None, overrides, key=key, dest=ctx.uploads / job_id / filename)
         return rec.public(full=False)
 
