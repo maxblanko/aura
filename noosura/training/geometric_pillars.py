@@ -39,7 +39,7 @@ def _device(device: Optional[Any] = None) -> torch.device:
 
 def negotiate_dtype(device: Any) -> torch.dtype:
     """bfloat16 on Ampere+, float16 on Turing/Volta, float32 on CPU/MPS."""
-    d = torch.device(device)
+    d = _device(device)
     if d.type != "cuda":
         return torch.float32
     return torch.bfloat16 if tuple(torch.cuda.get_device_capability(d)) >= (8, 0) else torch.float16
@@ -48,7 +48,7 @@ def negotiate_dtype(device: Any) -> torch.dtype:
 @contextlib.contextmanager
 def autocast_context(device: Any) -> Iterator[None]:
     """Autocast with the negotiated dtype on CUDA; no-op elsewhere."""
-    d = torch.device(device)
+    d = _device(device)
     if d.type != "cuda":
         yield
         return
@@ -58,7 +58,7 @@ def autocast_context(device: Any) -> Iterator[None]:
 
 def make_scaler(device: Any) -> torch.amp.GradScaler:
     """GradScaler enabled only for float16 on CUDA."""
-    d = torch.device(device)
+    d = _device(device)
     return torch.amp.GradScaler("cuda", enabled=d.type == "cuda" and negotiate_dtype(d) == torch.float16)
 
 

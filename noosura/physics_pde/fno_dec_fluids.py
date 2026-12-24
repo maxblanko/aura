@@ -42,7 +42,7 @@ _ACCEL = _load(("noosura.geometry.native_accelerator",), ("get_accelerator",))
 
 def _negotiate_dtype(device) -> torch.dtype:
     """bfloat16 on Ampere+, float16 on Turing/Volta, float32 on CPU/MPS."""
-    d = torch.device(device)
+    d = torch.device("cuda" if torch.cuda.is_available() else "cpu") if (device is None or str(device).strip().lower() in ("", "auto")) else torch.device(device)
     if d.type != "cuda" or not torch.cuda.is_available():
         return torch.float32
     major, _ = torch.cuda.get_device_capability(d)
@@ -51,7 +51,7 @@ def _negotiate_dtype(device) -> torch.dtype:
 
 def _autocast(device, enabled: bool = True):
     """Autocast context in the negotiated precision on CUDA, a no-op elsewhere."""
-    d = torch.device(device)
+    d = torch.device("cuda" if torch.cuda.is_available() else "cpu") if (device is None or str(device).strip().lower() in ("", "auto")) else torch.device(device)
     if d.type != "cuda" or not torch.cuda.is_available():
         return nullcontext()
     return torch.autocast("cuda", dtype=_negotiate_dtype(d), enabled=enabled)
@@ -59,7 +59,7 @@ def _autocast(device, enabled: bool = True):
 
 def guarded_batch(requested: int, device=None) -> int:
     """Scale a batch size down proportionally when free VRAM is below 8 GB."""
-    d = torch.device(device) if device else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    d = torch.device("cuda" if torch.cuda.is_available() else "cpu") if (device is None or str(device).strip().lower() in ("", "auto")) else torch.device(device) if device else torch.device("cuda" if torch.cuda.is_available() else "cpu")
     n = max(1, int(requested))
     if d.type != "cuda" or not torch.cuda.is_available():
         return n
@@ -248,7 +248,7 @@ class NavierStokesAerodynamicsSolver(nn.Module):
         super().__init__()
         cfg = config or AeroConfig()
         self.cfg = cfg = replace(cfg, **overrides) if overrides else cfg
-        self.dev = torch.device(cfg.device) if cfg.device else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.dev = torch.device(cfg.device) if (cfg.device and str(cfg.device).strip().lower() not in ("", "auto")) else torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.amp_dtype = _negotiate_dtype(self.dev)
         with torch.random.fork_rng(devices=[]):
             torch.manual_seed(cfg.seed)
@@ -559,7 +559,7 @@ class DiscreteExteriorCalculusEngine:
     def __init__(self, vertices, faces, config: Optional[DECConfig] = None, **overrides):
         cfg = config or DECConfig()
         self.cfg = cfg = replace(cfg, **overrides) if overrides else cfg
-        self.dev = torch.device(cfg.device) if cfg.device else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.dev = torch.device(cfg.device) if (cfg.device and str(cfg.device).strip().lower() not in ("", "auto")) else torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.dtype = cfg.dtype
         f = torch.as_tensor(faces, dtype=torch.long, device=self.dev)
         v0 = torch.as_tensor(vertices, dtype=self.dtype, device=self.dev)
