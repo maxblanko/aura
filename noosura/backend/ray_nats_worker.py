@@ -198,6 +198,11 @@ class WorkerConfig:
             ray_address=_env("NOOSURA_RAY_ADDRESS", "RAY_ADDRESS"), concurrency=int(_env("NOOSURA_WORKER_CONCURRENCY", default="2")),
             out_dir=_env("NOOSURA_WORKER_OUT_DIR", default="noosura_worker_out"),
             input_roots=tuple(p for p in _env("NOOSURA_INPUT_ROOTS").split(os.pathsep) if p))
+        dev = _env("NOOSURA_DEVICE", "TORCH_DEVICE", "DEVICE", default="")
+        if dev:
+            so = dict(overrides.get("studio_overrides") or {})
+            so.setdefault("device", dev)
+            overrides["studio_overrides"] = so
         return cls().with_overrides(**{**env, **overrides})
 
     def with_overrides(self, **kw: Any) -> "WorkerConfig":
