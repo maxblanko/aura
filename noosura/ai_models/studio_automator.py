@@ -523,7 +523,13 @@ class StudioAutomator:
         base = config or StudioConfig()
         self.cfg = base.with_overrides(**overrides) if overrides else base
         want_cuda = self.cfg.device in ("auto", "cuda") and torch.cuda.is_available()
-        self.device = torch.device("cuda" if want_cuda else "cpu") if self.cfg.device != "cpu" else torch.device("cpu")
+        if want_cuda:
+            # Explicit integer index: torch.device("cuda") has index None, which
+            # torch.cuda.mem_get_info / get_device_capability reject with
+            # ValueError("... but got: cuda").
+            self.device = torch.device("cuda", torch.cuda.current_device())
+        else:
+            self.device = torch.device("cpu")
         _, low = _vram(self.device)
         self.tiny = bool(self.cfg.tiny) if self.cfg.tiny is not None else (self.device.type != "cuda" or low)
         self.compile_ok = bool(self.cfg.use_compile and compile_supported(self.device))
@@ -1102,7 +1108,8 @@ def produce_asset(source: Any, **overrides: Any) -> StudioResult:
 def studio_backends() -> Dict[str, Any]:
     has = lambda m: importlib.util.find_spec(m) is not None  # noqa: E731
     cuda = torch.cuda.is_available()
-    return {"cuda": cuda, "compile_supported": compile_supported(torch.device("cuda")) if cuda else False,
+    return {"cuda": cuda,
+            "compile_supported": compile_supported(torch.device("cuda", torch.cuda.current_device())) if cuda else False,
             "boto3": has("boto3"),
             "r2_configured": bool((os.environ.get("R2_ENDPOINT_URL") or os.environ.get("R2_ACCOUNT_ID"))
                                   and os.environ.get("R2_ACCESS_KEY_ID") and os.environ.get("R2_SECRET_ACCESS_KEY")),

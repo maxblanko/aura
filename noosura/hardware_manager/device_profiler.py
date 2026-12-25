@@ -730,7 +730,7 @@ class HardwareProfile:
     @property
     def device(self) -> torch.device:
         """The profiled device (may not exist in this process for simulated profiles)."""
-        if self.device_type == "cuda":
+        if self.device_type == "cuda" and isinstance(self.device_index, int):
             return torch.device("cuda", self.device_index)
         return torch.device(self.device_type)
 

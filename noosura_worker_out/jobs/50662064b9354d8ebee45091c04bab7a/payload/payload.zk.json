@@ -1,0 +1,59 @@
+{
+  "asset_digest": "6bf84f213e8039baac824443de892e6ddccba26397c717031718f570bb9602ed",
+  "asset_name": "payload",
+  "commitment": "dfd6e7721f3da76b90f10924c17c1b192dc718a6e430c34f2ac9b03d90b3986b",
+  "curve": "secp256k1",
+  "files": {
+    "payload.glb": "93ee7a173a8f0ef75f1d3b5fe6fe94e1e73666835684fdc4e6ed4fa6a03ba812",
+    "payload.usdc": "307d1f0d31403fd6e36ddd84877b867e45d5a361b112a657057c8a7db83f31de"
+  },
+  "proof": {
+    "key_nonce": "033d4c4e17bc1da94b88fd825653d890960a15191f8bde6dc6f4c33e6c55b81484",
+    "key_response": "da6b8b191a1ab5a75df2d19c8aec99adef564b34f1604de6a0409ba3e80381d7",
+    "nonces": [
+      "02be7bbbcd106d738cc2ca81e9845ffc960c2a3fa24216ed1f3ae79902931aa2f5",
+      "028bd044db23b800e3f5b02bf9d448703153ea7c8922c86d349652da565094c6b3",
+      "0335c614f24167ed2aac34a09ce96254c2488b828619dd00bbf369efb8d1160f35",
+      "0200a55557ec08ff058b84b691a5946904785eafc9f9f9526a2aad30085a0435ed",
+      "0293d003dd27d42af014ca23cd446f0a2902befc47732234b38981ce838300e0c0"
+    ],
+    "responses": [
+      "e5cf1d1c9b157242b95ce6f3979da1cbc7dece54588358b009101e2121be7095",
+      "8052d27e16523fd3d8f756995511377fa7e84648910544b0844721cc14616417",
+      "8a5328954474b439c71fb31fd2d4807a090c6a14c533ddfeb0232930ceac30f8",
+      "1539a0863a17b7cee48258079fde697f2a31e04b857346822fdbec6d3cd1f57f",
+      "8891f8bfba81ab46ee9ee3a3bc6160b66ebd577ab340c760aefb86fc4b58e357"
+    ]
+  },
+  "public_key": "0398f07685a9727418451bfceb46f1320c6a1aecaf41c3b2e925b676fe38e07ebe",
+  "stages": [
+    {
+      "commitment": "030d77ce5ceb03bcafb4e4fc335f62c8fed472f66b3a18319853d0c1ac8d3ee974",
+      "name": "stage1_mesh_homology_pbr",
+      "total": 41
+    },
+    {
+      "commitment": "03ac8ecd8616a5bb760f827f527e80ead4ce99d9f86defb044f610409c389e4094",
+      "name": "stage2_hott_skeleton_skinning",
+      "total": 37
+    },
+    {
+      "commitment": "02ecdc9a46897561d8198b05d24db6e4968804e872ceb0307ee8c9f9d5560418c1",
+      "name": "stage3_continuum_lyapunov_z3",
+      "total": 10
+    },
+    {
+      "commitment": "024b32e1d988e490e76e422eb98825803d4496434c46cb0d5ededf50e3ddc3d60f",
+      "name": "stage4_native_schema",
+      "total": 3
+    },
+    {
+      "commitment": "03947cb5d5268e6365db0a4948019d7d9dcc8e50007c819d4c916b44269f102c08",
+      "name": "report",
+      "total": 1
+    }
+  ],
+  "timestamp": 1796775143.885774,
+  "transcript": "0ab44274670007c3ac2e105c84999ce9be8613e04cd8a0ec2ad0c14c7135b198",
+  "version": "noosura-zk-1"
+}
