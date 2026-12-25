@@ -26,13 +26,13 @@ for _k in ("DEVICE", "TORCH_DEVICE", "NOOSURA_DEVICE"):
     if not os.environ.get(_k, "").strip() or os.environ.get(_k, "").strip().lower() == "auto":
         os.environ[_k] = _default_dev
 
-_orig_torch_device = torch.device
-def _safe_torch_device(device=None, *args, **kwargs):
-    if device is None or (isinstance(device, str) and device.strip().lower() in ("", "auto", "default", "none")):
-        device = _default_dev
-    return _orig_torch_device(device, *args, **kwargs)
-torch.device = _safe_torch_device
-
+_OrigTorchDevice = torch.device
+class _SafeTorchDevice(_OrigTorchDevice):
+    def __new__(cls, device=None, *args, **kwargs):
+        if device is None or (isinstance(device, str) and device.strip().lower() in ("", "auto", "default", "none")):
+            device = _default_dev
+        return _OrigTorchDevice(device, *args, **kwargs)
+torch.device = _SafeTorchDevice
 
 log = logging.getLogger("noosura.backend.entrypoint")
 
