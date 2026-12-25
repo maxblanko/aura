@@ -134,7 +134,9 @@ class IngestedAsset:
         torch = _backend("torch")
         if torch is None:
             raise IngestError("torch is required for IngestedAsset.to_torch()")
-        target = torch.device(device) if device is not None else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        target = torch.device(device) if device is not None else (torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu"))
+        if target.type == "cuda" and target.index is None and torch.cuda.is_available():
+            target = torch.device("cuda", torch.cuda.current_device())
         float_dtype = dtype if dtype is not None else torch.float32
         out: Dict[str, Any] = {}
         for name in ("vertices", "normals", "colors", "uvs", "volume", "affine", "tet_vertices", "segments"):

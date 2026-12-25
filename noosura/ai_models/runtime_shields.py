@@ -69,7 +69,9 @@ class ZeroCopyTensorArena:
     """Pinned host pool mirrored by a device pool; aligned bump-allocated slots are zero-copy views."""
 
     def __init__(self, capacity_bytes: int = 256 * 1024 ** 2, *, device: Optional[str] = None, pin_memory: bool = True) -> None:
-        dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        dev = torch.device(device) if device else (torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu"))
+        if dev.type == "cuda" and dev.index is None and torch.cuda.is_available():
+            dev = torch.device("cuda", torch.cuda.current_device())
         if dev.type == "cuda" and not torch.cuda.is_available():
             dev = torch.device("cpu")
         cap, self.guarded = int(capacity_bytes), False

@@ -184,7 +184,7 @@ def _release_gpu() -> None:
     try:
         import torch
         if torch.cuda.is_available():
-            release_vram(torch.device("cuda"))
+            release_vram(torch.device("cuda", torch.cuda.current_device()))
     except Exception as exc:
         log.debug("release_vram skipped: %s", exc)
 

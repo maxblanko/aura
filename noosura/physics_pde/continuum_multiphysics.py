@@ -632,7 +632,7 @@ class ContinuumMultiphysicsEngine:
             self.device = self.u.device
             ac = getattr(self.aero, "config", getattr(self.aero, "cfg", ac))
         else:
-            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            self.device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
         self.vertices = torch.as_tensor(vertices, dtype=torch.float32, device=self.device).contiguous()
         self.faces = torch.as_tensor(faces, dtype=torch.long, device=self.device).contiguous()
         if self.vertices.ndim != 2 or self.vertices.shape[1] != 3 or self.faces.ndim != 2 or self.faces.shape[1] != 3:

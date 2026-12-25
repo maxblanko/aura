@@ -39,7 +39,12 @@ class ProofError(RuntimeError):
 
 def _device(name: Optional[str]) -> torch.device:
     """Resolve the compute device (CUDA when present, else CPU; float64 proof path excludes MPS)."""
-    return torch.device(name) if name else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if name:
+        dev = torch.device(name)
+        if dev.type == "cuda" and dev.index is None and torch.cuda.is_available():
+            return torch.device("cuda", torch.cuda.current_device())
+        return dev
+    return torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
 
 
 def _vram_chunk(n: int, device: torch.device) -> int:

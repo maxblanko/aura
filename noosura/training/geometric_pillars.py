@@ -33,8 +33,11 @@ __all__ = [
 # ----------------------------------------------------------------------------- hardware
 def _device(device: Optional[Any] = None) -> torch.device:
     if device is None or (isinstance(device, str) and device.strip().lower() in ("", "auto")):
-        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    return torch.device(device)
+        return torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
+    dev = torch.device(device)
+    if dev.type == "cuda" and dev.index is None and torch.cuda.is_available():
+        return torch.device("cuda", torch.cuda.current_device())
+    return dev
 
 
 def negotiate_dtype(device: Any) -> torch.dtype:

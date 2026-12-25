@@ -226,8 +226,9 @@ class NativeAccelerator:
     """Single entry point resolving Rust, CUDA-skinning and Triton backends at runtime with transparent fallbacks."""
 
     def __init__(self, device=None, force_fallback: bool = False) -> None:
-        default = "cuda" if torch.cuda.is_available() else "cpu"
-        self.device = torch.device(device) if device is not None else torch.device(default)
+        self.device = torch.device(device) if device is not None else (torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu"))
+        if self.device.type == "cuda" and self.device.index is None and torch.cuda.is_available():
+            self.device = torch.device("cuda", torch.cuda.current_device())
         self.force_fallback = bool(force_fallback)
 
     @staticmethod

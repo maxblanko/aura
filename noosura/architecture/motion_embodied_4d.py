@@ -56,7 +56,12 @@ class MotionConfig:
         base.update(kw)
         return cls(**base)
     def resolve_device(self) -> torch.device:
-        return torch.device("cuda" if self.device == "auto" and torch.cuda.is_available() else "cpu" if self.device == "auto" else self.device)
+        if self.device == "auto":
+            return torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
+        dev = torch.device(self.device)
+        if dev.type == "cuda" and dev.index is None and torch.cuda.is_available():
+            return torch.device("cuda", torch.cuda.current_device())
+        return dev
 
 def _axes(up: int) -> Tuple[int, int, int]:
     lat, fwd = [a for a in (0, 1, 2) if a != up]

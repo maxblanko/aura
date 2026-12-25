@@ -30,9 +30,12 @@ LV_MIN, LV_MAX = -8.0, 2.0
 def resolve_device(device: Optional[str] = None) -> torch.device:
     """Pick explicit device, else CUDA, else MPS, else CPU."""
     if device is not None:
-        return torch.device(device)
+        dev = torch.device(device)
+        if dev.type == "cuda" and dev.index is None and torch.cuda.is_available():
+            return torch.device("cuda", torch.cuda.current_device())
+        return dev
     if torch.cuda.is_available():
-        return torch.device("cuda")
+        return torch.device("cuda", torch.cuda.current_device())
     mps = getattr(torch.backends, "mps", None)
     return torch.device("mps") if mps is not None and mps.is_available() else torch.device("cpu")
 

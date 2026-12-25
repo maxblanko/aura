@@ -98,8 +98,13 @@ class SpectralPBRConfig:
 def _pick_device(name: Optional[str]) -> torch.device:
     """Resolve the compute device, defaulting to CUDA when available."""
     if name and str(name).strip().lower() not in ("", "auto"):
-        return torch.device(name)
-    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        dev = torch.device(name)
+        if dev.type == "cuda" and dev.index is None and torch.cuda.is_available():
+            return torch.device("cuda", torch.cuda.current_device())
+        return dev
+    if torch.cuda.is_available():
+        return torch.device("cuda", torch.cuda.current_device())
+    return torch.device("cpu")
 
 
 def _detect_mode(device: torch.device) -> str:
