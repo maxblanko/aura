@@ -19,6 +19,20 @@ import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, Optional
+import torch
+
+_default_dev = "cuda" if torch.cuda.is_available() else "cpu"
+for _k in ("DEVICE", "TORCH_DEVICE", "NOOSURA_DEVICE"):
+    if not os.environ.get(_k, "").strip() or os.environ.get(_k, "").strip().lower() == "auto":
+        os.environ[_k] = _default_dev
+
+_orig_torch_device = torch.device
+def _safe_torch_device(device=None, *args, **kwargs):
+    if device is None or (isinstance(device, str) and device.strip().lower() in ("", "auto", "default", "none")):
+        device = _default_dev
+    return _orig_torch_device(device, *args, **kwargs)
+torch.device = _safe_torch_device
+
 
 log = logging.getLogger("noosura.backend.entrypoint")
 
