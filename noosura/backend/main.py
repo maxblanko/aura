@@ -341,6 +341,7 @@ class Backend:
         self.job_timeout = float(env("NOOSURA_JOB_TIMEOUT_S") or 1800)
         self.ttl = float(env("NOOSURA_JOB_TTL_S") or 86400)
         self.max_active = int(env("NOOSURA_MAX_ACTIVE_JOBS") or 64)
+        self.sync_http = (env("NOOSURA_SYNC_HTTP") or "").lower() in ("1", "true", "yes")
         self.token = (env("NOOSURA_API_TOKEN") or "").strip()
         self.up_ttl, self.down_ttl = int(env("NOOSURA_PRESIGN_UPLOAD_S") or 900), int(env("NOOSURA_PRESIGN_DOWNLOAD_S") or 3600)
         self.prefixes = tuple(p.strip().lstrip("/").rstrip("/") + "/" for p in (env("NOOSURA_UPLOAD_PREFIX") or "uploads/").split(",") if p.strip()) or ("uploads/",)
@@ -570,42 +571,64 @@ class Backend:
         self.tasks[rec.job_id] = task
         task.add_done_callback(lambda _t, j=rec.job_id: self.tasks.pop(j, None))
 
+    async def launch_or_await(self, rec: Job, source: Any, overrides: Dict[str, Any], *, key: str = "", dest: Optional[Path] = None) -> None:
+        """In synchronous HTTP mode (NOOSURA_SYNC_HTTP=1) await the full job so the
+        request stays open and RunPod's load balancer never marks the worker idle;
+        otherwise fire-and-forget in a background task."""
+        if self.sync_http:
+            await self.run_job(rec, source, overrides, key, dest)
+        else:
+            self.launch(rec, source, overrides, key=key, dest=dest)
+
     async def stage(self, rec: Job, stage: str, progress: float) -> None:
         rec.status, rec.stage = ("queued" if stage == "queued" else "processing"), stage
         rec.progress = max(rec.progress, progress)
+        log.info("job %s stage=%s progress=%.3f", rec.job_id, stage, rec.progress)
         self.push(rec, {"type": "event", "kind": "stage", "stage": stage, "progress": rec.progress, "job_id": rec.job_id})
 
     async def run_job(self, rec: Job, source: Any, overrides: Dict[str, Any], key: str, dest: Optional[Path]) -> None:
         pump: Optional[asyncio.Task] = None
+        t0 = time.time()
+        log.info("job %s START name=%r key=%r sync=%s", rec.job_id, rec.name, key or "", self.sync_http)
         try:
             await self.persist(rec)
             if key and dest is not None:
                 await self.stage(rec, "download", 0.02)
+                log.info("job %s downloading R2 object %s -> %s", rec.job_id, key, dest)
                 await asyncio.to_thread(self.fetch_r2, key, dest)
                 source = dest
+                log.info("job %s download complete (%.1fs)", rec.job_id, time.time() - t0)
             await self.stage(rec, "firewall", 0.05)
             if isinstance(source, Path):
+                log.info("job %s running Byzantine firewall on %s", rec.job_id, source)
                 await asyncio.to_thread(self.screen_file, source)
                 source = str(source)
+                log.info("job %s firewall passed (%.1fs)", rec.job_id, time.time() - t0)
             if self.service is None:
                 raise RuntimeError(f"worker unavailable: {self.worker_error or 'not started'}")
+            log.info("job %s submitting to studio worker (device resolved in worker)", rec.job_id)
             await self.service.submit(source, name=rec.name, overrides=overrides, task_id=rec.job_id)
             await self.stage(rec, "submitted", 0.08)
             pump = asyncio.create_task(self.pump(rec))
             outcome = await self.service.wait(rec.job_id, timeout=self.job_timeout)
             await self.finish(rec, outcome)
+            log.info("job %s DONE status=%s elapsed=%.1fs", rec.job_id, rec.status, time.time() - t0)
         except FirewallViolation as exc:
             info = _verdict(exc)
+            log.warning("job %s firewall REJECTED: %s", rec.job_id, info["summary"])
             await self.end(rec, "rejected", info["summary"], info["codes"])
         except _InputError as exc:
+            log.warning("job %s input error: %s", rec.job_id, exc)
             await self.end(rec, "rejected", str(exc), ["input_error"])
         except asyncio.TimeoutError:
+            log.error("job %s timed out after %.0fs", rec.job_id, self.job_timeout)
             await self.end(rec, "failed", f"timed out after {self.job_timeout:.0f}s", ["timeout"])
         except asyncio.CancelledError:
             rec.status, rec.stage, rec.error = "failed", "failed", "cancelled by server shutdown"
+            log.warning("job %s cancelled by server shutdown", rec.job_id)
             raise
         except Exception as exc:
-            log.exception("job %s failed", rec.job_id)
+            log.exception("job %s FAILED: %s: %s", rec.job_id, type(exc).__name__, exc)
             await self.end(rec, "failed", f"{type(exc).__name__}: {exc}", ["internal_error"])
         finally:
             if pump is not None:
@@ -757,16 +780,16 @@ def create_app(ctx: Optional[Backend] = None) -> FastAPI:
                 rec.name = _job_name(body.name, filename) if body.name else rec.name
                 rec.key = key
                 await ctx.persist(rec)
-                ctx.launch(rec, None, overrides, key=key, dest=ctx.uploads / job_id / filename)
-                return rec.public(full=False)
+                await ctx.launch_or_await(rec, None, overrides, key=key, dest=ctx.uploads / job_id / filename)
+                return rec.public(full=ctx.sync_http)
             if rec.status == "awaiting_upload" and rec.key != key:
                 raise HTTPException(409, {"error": "key_mismatch", "job_id": job_id})
             # Terminal (failed/rejected) job: return idempotently, never a false 409.
             return rec.public(full=False)
         need_capacity()
         rec = ctx.add(Job(job_id=job_id, name=_job_name(body.name, filename), key=key))
-        ctx.launch(rec, None, overrides, key=key, dest=ctx.uploads / job_id / filename)
-        return rec.public(full=False)
+        await ctx.launch_or_await(rec, None, overrides, key=key, dest=ctx.uploads / job_id / filename)
+        return rec.public(full=ctx.sync_http)
 
     @router.post("/upload", status_code=202)
     async def upload(request: Request) -> Dict[str, Any]:
@@ -820,8 +843,8 @@ def create_app(ctx: Optional[Backend] = None) -> FastAPI:
             shutil.rmtree(folder, ignore_errors=True)
             raise
         rec = ctx.add(Job(job_id=job_id, name=name))
-        ctx.launch(rec, source, overrides)
-        return rec.public(full=False)
+        await ctx.launch_or_await(rec, source, overrides)
+        return rec.public(full=ctx.sync_http)
 
     @router.get("/{job_id}/status")
     async def status(job_id: str) -> Dict[str, Any]:

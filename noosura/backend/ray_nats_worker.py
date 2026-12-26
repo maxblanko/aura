@@ -392,20 +392,28 @@ class StudioExecutor:
         if self.cfg.s3.bucket:
             kw["r2_bucket"] = self.cfg.s3.bucket
         so = dict(self.cfg.studio_overrides)
-        if "device" in so:
-            so["device"] = _resolve_device(str(so["device"]))
+        # Always pass an explicit, concrete device to StudioAutomator; never empty/"auto"/"none".
+        so["device"] = _resolve_device(str(so.get("device", "")))
+        LOG.info("StudioAutomator device resolved to %r", so["device"])
         return StudioAutomator(**{**kw, **so})
 
     def produce(self, source: Any, name: str, overrides: Mapping[str, Any]) -> Dict[str, Any]:
         with self._lock:
             if self._automator is None:
+                LOG.info("building StudioAutomator (cold start) on device=%r",
+                         _resolve_device(str(self.cfg.studio_overrides.get("device", ""))))
                 self._automator = self._build()
             ov, torch = dict(overrides), _cuda_torch()
-            if torch is not None and torch.cuda.mem_get_info()[0] / 2 ** 30 < VRAM_GUARD_GIB:
-                ov["texture_resolution"] = min(int(ov.get("texture_resolution", 4096)), 2048)
-                LOG.info("VRAM guard: <%.0f GiB free, texture_resolution capped at 2048", VRAM_GUARD_GIB)
+            if torch is not None:
+                free_gib = torch.cuda.mem_get_info()[0] / 2 ** 30
+                LOG.info("CUDA ready: %.2f GiB free", free_gib)
+                if free_gib < VRAM_GUARD_GIB:
+                    ov["texture_resolution"] = min(int(ov.get("texture_resolution", 4096)), 2048)
+                    LOG.info("VRAM guard: <%.0f GiB free, texture_resolution capped at 2048", VRAM_GUARD_GIB)
             try:
+                LOG.info("producing asset name=%r (device=%r)", name, ov.get("device", "cuda"))
                 result = self._automator.produce(source, name=name, **ov)
+                LOG.info("production finished for %r", name)
                 return _jsonable(result.to_dict() if hasattr(result, "to_dict") else result)
             finally:
                 release_vram()

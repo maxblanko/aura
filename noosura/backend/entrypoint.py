@@ -131,6 +131,7 @@ async def _run_studio(source: Any, name: str, overrides: Dict[str, Any], job_id:
     kw: Dict[str, Any] = {}
     if (os.environ.get("NOOSURA_TINY_LOCAL") or "").lower() in ("1", "true", "yes"):
         kw["tiny"] = True
+    log.info("studio run job %s: timeout=%.0fs tiny=%s", job_id, timeout, bool(kw.get("tiny")))
     async with NoosuraWorkerService(**kw) as svc:
         await svc.submit(source, name=name, overrides=overrides, task_id=job_id)
         return await svc.wait(job_id, timeout=timeout)
@@ -173,10 +174,13 @@ def _process(inp: Dict[str, Any]) -> Dict[str, Any]:
                 "error": "no_source", "detail": "provide key, url, or inline vertices/faces"}
 
     timeout = float(inp.get("timeout") or os.environ.get("NOOSURA_JOB_TIMEOUT_S") or 1800)
+    log.info("serverless process job %s: source=%s timeout=%.0fs", job_id, type(source).__name__, timeout)
     try:
         outcome = _run_async(_run_studio(source, name, overrides, job_id, timeout))
     except Exception as exc:
+        log.exception("serverless job %s failed: %s", job_id, exc)
         return {"ok": False, "job_id": job_id, "status": "failed", "error": f"{type(exc).__name__}: {exc}"[:500]}
+    log.info("serverless job %s finished: status=%s error=%s", job_id, outcome.get("status"), outcome.get("error"))
 
     status = {"ok": "completed", "rejected": "rejected"}.get(str(outcome.get("status")), "failed")
     artifacts = outcome.get("artifacts") or {}
