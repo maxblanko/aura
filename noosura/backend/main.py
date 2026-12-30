@@ -452,10 +452,10 @@ class Backend:
         got = auth[7:].strip() if auth.lower().startswith("bearer ") else (headers.get("x-api-key") or query.get("token") or "")
         return hmac.compare_digest(got.encode(), self.token.encode())
 
-    def clean_overrides(self, raw: Any) -> Dict[str, Any]:
-        """Whitelist, type-check and firewall-sanitize client studio overrides."""
+        def clean_overrides(self, raw: Any) -> Dict[str, Any]:
+         """Whitelist, type-check and firewall-sanitize client studio overrides."""
         if raw in (None, "", {}):
-            return {}
+            return {"enable_continuum": False}
         if isinstance(raw, str):
             try:
                 raw = json.loads(raw)
@@ -463,7 +463,8 @@ class Backend:
                 raise HTTPException(422, {"error": "invalid_overrides"})
         if not isinstance(raw, dict):
             raise HTTPException(422, {"error": "invalid_overrides"})
-        out: Dict[str, Any] = {}
+        out: Dict[str, Any] = {"enable_continuum": False}
+
         for k, typ in OVERRIDE_SPEC.items():
             if k not in raw:
                 continue
