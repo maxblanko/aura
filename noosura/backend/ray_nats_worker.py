@@ -490,10 +490,12 @@ class TaskRunner:
                 if done:
                     return fut.result()
                 elapsed = time.perf_counter() - t0
-                await self._emit(spec, "heartbeat", "running", 0.05, f"running {elapsed:.0f}s", {"elapsed_s": round(elapsed, 3)})
+                est_progress = min(0.85, 0.08 + 0.77 * (1.0 - (1.0 / (1.0 + elapsed / 45.0))))
+                await self._emit(spec, "heartbeat", "running", round(est_progress, 3), f"running {elapsed:.0f}s", {"elapsed_s": round(elapsed, 3)})
         except asyncio.CancelledError:
             fut.add_done_callback(lambda f: f.cancelled() or f.exception())
             raise
+
 
     async def _publish(self, spec: Mapping[str, Any], result: Mapping[str, Any]) -> Dict[str, str]:
         files = {str(k): str(v) for k, v in (result.get("files") or {}).items() if v}

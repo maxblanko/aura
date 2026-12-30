@@ -368,6 +368,8 @@ class Backend:
                 kw["tiny"] = True
             svc = NoosuraWorkerService(base.with_overrides(**kw))
             await svc.start()
+            await asyncio.to_thread(lambda: setattr(svc.local.executor, "_automator", svc.local.executor._build()))
+
             self.service = svc
         except Exception as exc:
             self.worker_error = f"{type(exc).__name__}: {exc}"[:300]
