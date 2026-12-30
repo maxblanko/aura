@@ -615,7 +615,11 @@ class StudioAutomator:
                 if flag is not None and not getattr(cfg, flag):
                     records.append(StageRecord(stage, "skipped", 0.0, {"reason": f"{flag}=False"}))
                     continue
-                records.append(self._run_stage(job, stage, getattr(self, method)))
+                print(f"[STAGE START] {stage}", flush=True)
+                rec = self._run_stage(job, stage, getattr(self, method))
+                print(f"[STAGE DONE] {stage} -> {rec.status} ({rec.elapsed_s:.2f}s)", flush=True)
+                records.append(rec)
+
         finally:
             self._cleanup(job)
         failed_critical = [r for r in records if r.status == "failed" and r.name in cfg.critical + ("verify", "export")]
