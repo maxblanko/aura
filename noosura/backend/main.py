@@ -37,6 +37,54 @@ from noosura.backend.ray_nats_worker import NoosuraWorkerService, WorkerConfig
 
 log = logging.getLogger("noosura.backend")
 
+# Runtime device-patch guard: wraps noosura.architecture.active_inference_lagrangian.build_rig once per process.
+_noosura_patched = False
+
+
+def _patch_build_rig_device() -> bool:
+    """Shim ``active_inference_lagrangian.build_rig`` at runtime.
+
+    The stock function builds a boolean ``torch.eye(n)`` on CPU while ``positions``
+    may arrive on ``cuda:0``, so ``dist.masked_fill(eye, ...)`` raises
+    ``RuntimeError: expected self and mask to be on the same device``.  We are not
+    allowed to edit ``noosura/architecture``, so we wrap it here: move the inputs to
+    CPU, compute, then hand the resulting ``ArticulatedRig`` back on the original
+    CUDA device (``device`` is forwarded unchanged so the final ``.to(device)`` lands
+    on ``cuda:0``).
+    """
+    global _noosura_patched
+    if _noosura_patched:
+        return True
+    try:
+        import torch as _torch
+        from noosura.architecture import active_inference_lagrangian as _ail
+    except Exception:
+        return False
+    _original_build_rig = _ail.build_rig
+
+    def _safe_build_rig(positions, masses=None, feet=None, *, cutoff=0.8, min_degree=3, stiffness=1.5e4,
+                        floor=0.0, device=None, dtype=None):
+        if dtype is None:
+            dtype = _torch.float64
+        target = device
+        if target is None:
+            for src in (positions, masses, feet):
+                if isinstance(src, _torch.Tensor) and src.device.type == "cuda":
+                    target = src.device
+                    break
+
+        def _cpu(x):
+            return x.detach().cpu() if isinstance(x, _torch.Tensor) and x.device.type != "cpu" else x
+
+        return _original_build_rig(_cpu(positions), _cpu(masses), _cpu(feet),
+                                   cutoff=cutoff, min_degree=min_degree, stiffness=stiffness,
+                                   floor=floor, device=target, dtype=dtype)
+
+    _ail.build_rig = _safe_build_rig
+    _noosura_patched = True
+    return True
+
+
 TERMINAL = frozenset({"completed", "failed", "rejected"})
 ACTIVE = frozenset({"queued", "processing"})
 FORMATS: Dict[str, tuple] = {"usd": ("model/vnd.usd", ".usdc"), "glb": ("model/gltf-binary", ".glb"), "attestation": ("application/json", ".zk.json")}
@@ -65,7 +113,7 @@ class _InputError(Exception):
 def _as_dict(obj: Any) -> Dict[str, Any]:
     """Coerce Mapping / dataclass / to_dict() object into a plain dict."""
     if obj is None:
-        return {"enable_continuum": False}
+        return {}
     if isinstance(obj, Mapping):
         return dict(obj)
     if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
@@ -359,6 +407,11 @@ class Backend:
     async def lifespan(self, app: FastAPI) -> AsyncIterator[None]:
         for d in (self.uploads, self.jobs_dir):
             d.mkdir(parents=True, exist_ok=True)
+        if not _noosura_patched:
+            try:
+                _patch_build_rig_device()
+            except Exception as exc:
+                log.warning("build_rig device patch failed: %s", exc)
         try:
             base = WorkerConfig.from_env()
             roots = tuple(getattr(base, "input_roots", None) or ())
@@ -455,7 +508,7 @@ class Backend:
     def clean_overrides(self, raw: Any) -> Dict[str, Any]:
         """Whitelist, type-check and firewall-sanitize client studio overrides."""
         if raw in (None, "", {}):
-            return {"enable_continuum": False}
+            return {}
         if isinstance(raw, str):
             try:
                 raw = json.loads(raw)
@@ -463,7 +516,7 @@ class Backend:
                 raise HTTPException(422, {"error": "invalid_overrides"})
         if not isinstance(raw, dict):
             raise HTTPException(422, {"error": "invalid_overrides"})
-        out: Dict[str, Any] = {"enable_continuum": False}
+        out: Dict[str, Any] = {}
 
         for k, typ in OVERRIDE_SPEC.items():
             if k not in raw:
