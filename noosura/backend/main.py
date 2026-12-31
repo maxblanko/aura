@@ -452,8 +452,8 @@ class Backend:
         got = auth[7:].strip() if auth.lower().startswith("bearer ") else (headers.get("x-api-key") or query.get("token") or "")
         return hmac.compare_digest(got.encode(), self.token.encode())
 
-        def clean_overrides(self, raw: Any) -> Dict[str, Any]:
-         """Whitelist, type-check and firewall-sanitize client studio overrides."""
+    def clean_overrides(self, raw: Any) -> Dict[str, Any]:
+        """Whitelist, type-check and firewall-sanitize client studio overrides."""
         if raw in (None, "", {}):
             return {"enable_continuum": False}
         if isinstance(raw, str):
@@ -664,7 +664,7 @@ class Backend:
             return {"verified": False, "reasons": ["attestation_missing"]}
         try:
             att = json.loads(path.read_text("utf-8"))
-            ok, reasons = verify_attestation(att, files={k: str(p) for k in ("usd", "glb") if (p := rec.local(k))})
+            ok, reasons = verify_attestation(att, files=[str(p) for k in ("usd", "glb") if (p := rec.local(k))])
         except Exception as exc:
             return {"verified": False, "reasons": [f"verify_error: {exc}"[:200]]}
         keep = {k: att[k] for k in ("asset_digest", "commitment", "public_key", "stages", "proof", "transcript") if k in att}
