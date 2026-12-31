@@ -765,7 +765,7 @@ def create_app(ctx: Optional[Backend] = None) -> FastAPI:
         if not _KEY_RE.fullmatch(key) or ".." in key or "//" in key or key.startswith("/") or not key.startswith(ctx.prefixes):
             raise HTTPException(422, {"error": "invalid_key", "allowed_prefixes": list(ctx.prefixes)})
         filename = safe_filename(PurePosixPath(key).name)
-        overrides = ctx.clean_overrides(body.overrides)
+        overrides = clean_overrides(body.overrides)
         parts = key.split("/")
         job_id = body.job_id or (parts[-2] if len(parts) >= 3 and _ID_RE.fullmatch(parts[-2]) else uuid.uuid4().hex)
         if not _ID_RE.fullmatch(job_id):
@@ -815,7 +815,7 @@ def create_app(ctx: Optional[Backend] = None) -> FastAPI:
                     raise HTTPException(400, {"error": "invalid_json"})
                 source: Any = await asyncio.to_thread(ctx.screen_payload, data)
                 name = _job_name(data.get("name") or q.get("name"), "payload")
-                overrides = ctx.clean_overrides(data.get("overrides") or q.get("overrides"))
+                overrides = clean_overrides(data.get("overrides") or q.get("overrides"))
             else:
                 if ctype == "multipart/form-data":
                     try:
@@ -833,14 +833,14 @@ def create_app(ctx: Optional[Backend] = None) -> FastAPI:
                             yield chunk
                     await ctx.save_stream(dest, chunks())
                     name = _job_name(form.get("name") or q.get("name"), filename)
-                    overrides = ctx.clean_overrides(form.get("overrides") or q.get("overrides"))
+                    overrides = clean_overrides(form.get("overrides") or q.get("overrides"))
                     await form.close()
                 else:
                     filename = safe_filename(q.get("filename") or request.headers.get("x-filename"))
                     dest = folder / filename
                     await ctx.save_stream(dest, request.stream())
                     name = _job_name(q.get("name"), filename)
-                    overrides = ctx.clean_overrides(q.get("overrides"))
+                    overrides = clean_overrides(q.get("overrides"))
                 source = dest
         except BaseException:
             shutil.rmtree(folder, ignore_errors=True)
@@ -940,3 +940,4 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
