@@ -452,6 +452,51 @@ class Backend:
         got = auth[7:].strip() if auth.lower().startswith("bearer ") else (headers.get("x-api-key") or query.get("token") or "")
         return hmac.compare_digest(got.encode(), self.token.encode())
 
+        def clean_overrides(self, raw: Any) -> Dict[str, Any]:
+         """Whitelist, type-check and firewall-sanitize client studio overrides."""
+        if raw in (None, "", {}):
+            return {"enable_continuum": False}
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except ValueError:
+                raise HTTPException(422, {"error": "invalid_overrides"})
+        if not isinstance(raw, dict):
+            raise HTTPException(422, {"error": "invalid_overrides"})
+        out: Dict[str, Any] = {"enable_continuum": False}
+
+        for k, typ in OVERRIDE_SPEC.items():
+            if k not in raw:
+                continue
+            v = raw[k]
+            try:
+                if typ is bool:
+                    if not isinstance(v, bool):
+                        raise ValueError(k)
+                elif typ is str:
+                    if not isinstance(v, str) or not _TOKEN_RE.fullmatch(v):
+                        raise ValueError(k)
+                    if k == "up_axis":
+                        v = v.upper()
+                        if v not in ("Y", "Z"):
+                            raise ValueError(k)
+                else:
+                    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                        raise ValueError(k)
+                    v = typ(v)
+                    lo, hi = OVERRIDE_BOUNDS.get(k, (-math.inf, math.inf))
+                    if not lo <= v <= hi:
+                        raise ValueError(k)
+            except ValueError:
+                raise HTTPException(422, {"error": "invalid_override", "key": k})
+            out[k] = v
+        try:
+            with self.fw_lock:
+                clean = self.firewall.sanitize_params(out)
+        except FirewallViolation as exc:
+            raise _firewall_http(exc)
+        return dict(clean) if isinstance(clean, Mapping) else out
+
     def screen_payload(self, data: Mapping[str, Any]) -> Dict[str, Any]:
         """Firewall-sanitize an inline {vertices, faces} JSON mesh payload."""
         try:
@@ -652,12 +697,6 @@ class Backend:
         self.push(rec, {"type": "final", "job": rec.public()}, force=True)
 
 
-def clean_overrides(overrides):
-    data = dict(overrides or {})
-    data.setdefault("enable_continuum", False)
-    return data
-
-
 def create_app(ctx: Optional[Backend] = None) -> FastAPI:
     """Build the FastAPI application (routes preserved for noosuraai.com / Cloudflare Workers)."""
     ctx = ctx or Backend()
@@ -726,7 +765,7 @@ def create_app(ctx: Optional[Backend] = None) -> FastAPI:
         if not _KEY_RE.fullmatch(key) or ".." in key or "//" in key or key.startswith("/") or not key.startswith(ctx.prefixes):
             raise HTTPException(422, {"error": "invalid_key", "allowed_prefixes": list(ctx.prefixes)})
         filename = safe_filename(PurePosixPath(key).name)
-        overrides = clean_overrides(body.overrides)
+        overrides = ctx.clean_overrides(body.overrides)
         parts = key.split("/")
         job_id = body.job_id or (parts[-2] if len(parts) >= 3 and _ID_RE.fullmatch(parts[-2]) else uuid.uuid4().hex)
         if not _ID_RE.fullmatch(job_id):
@@ -776,7 +815,7 @@ def create_app(ctx: Optional[Backend] = None) -> FastAPI:
                     raise HTTPException(400, {"error": "invalid_json"})
                 source: Any = await asyncio.to_thread(ctx.screen_payload, data)
                 name = _job_name(data.get("name") or q.get("name"), "payload")
-                overrides = clean_overrides(data.get("overrides") or q.get("overrides"))
+                overrides = ctx.clean_overrides(data.get("overrides") or q.get("overrides"))
             else:
                 if ctype == "multipart/form-data":
                     try:
@@ -794,14 +833,14 @@ def create_app(ctx: Optional[Backend] = None) -> FastAPI:
                             yield chunk
                     await ctx.save_stream(dest, chunks())
                     name = _job_name(form.get("name") or q.get("name"), filename)
-                    overrides = clean_overrides(form.get("overrides") or q.get("overrides"))
+                    overrides = ctx.clean_overrides(form.get("overrides") or q.get("overrides"))
                     await form.close()
                 else:
                     filename = safe_filename(q.get("filename") or request.headers.get("x-filename"))
                     dest = folder / filename
                     await ctx.save_stream(dest, request.stream())
                     name = _job_name(q.get("name"), filename)
-                    overrides = clean_overrides(q.get("overrides"))
+                    overrides = ctx.clean_overrides(q.get("overrides"))
                 source = dest
         except BaseException:
             shutil.rmtree(folder, ignore_errors=True)
