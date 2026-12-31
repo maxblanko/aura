@@ -1,4 +1,4 @@
-"""Noosura production FastAPI backend: R2 presigned uploads, firewall-screened ingestion, Ray/NATS studio jobs, ZK-attested downloads."""
+﻿"""Noosura production FastAPI backend: R2 presigned uploads, firewall-screened ingestion, Ray/NATS studio jobs, ZK-attested downloads."""
 from __future__ import annotations
 
 import asyncio
@@ -65,7 +65,7 @@ class _InputError(Exception):
 def _as_dict(obj: Any) -> Dict[str, Any]:
     """Coerce Mapping / dataclass / to_dict() object into a plain dict."""
     if obj is None:
-        return {}
+        return {"enable_continuum": False}
     if isinstance(obj, Mapping):
         return dict(obj)
     if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
