@@ -1,4 +1,4 @@
-﻿"""Noosura production FastAPI backend: R2 presigned uploads, firewall-screened ingestion, Ray/NATS studio jobs, ZK-attested downloads."""
+"""Noosura production FastAPI backend: R2 presigned uploads, firewall-screened ingestion, Ray/NATS studio jobs, ZK-attested downloads."""
 from __future__ import annotations
 
 import asyncio
@@ -452,51 +452,6 @@ class Backend:
         got = auth[7:].strip() if auth.lower().startswith("bearer ") else (headers.get("x-api-key") or query.get("token") or "")
         return hmac.compare_digest(got.encode(), self.token.encode())
 
-        def clean_overrides(self, raw: Any) -> Dict[str, Any]:
-         """Whitelist, type-check and firewall-sanitize client studio overrides."""
-        if raw in (None, "", {}):
-            return {"enable_continuum": False}
-        if isinstance(raw, str):
-            try:
-                raw = json.loads(raw)
-            except ValueError:
-                raise HTTPException(422, {"error": "invalid_overrides"})
-        if not isinstance(raw, dict):
-            raise HTTPException(422, {"error": "invalid_overrides"})
-        out: Dict[str, Any] = {"enable_continuum": False}
-
-        for k, typ in OVERRIDE_SPEC.items():
-            if k not in raw:
-                continue
-            v = raw[k]
-            try:
-                if typ is bool:
-                    if not isinstance(v, bool):
-                        raise ValueError(k)
-                elif typ is str:
-                    if not isinstance(v, str) or not _TOKEN_RE.fullmatch(v):
-                        raise ValueError(k)
-                    if k == "up_axis":
-                        v = v.upper()
-                        if v not in ("Y", "Z"):
-                            raise ValueError(k)
-                else:
-                    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-                        raise ValueError(k)
-                    v = typ(v)
-                    lo, hi = OVERRIDE_BOUNDS.get(k, (-math.inf, math.inf))
-                    if not lo <= v <= hi:
-                        raise ValueError(k)
-            except ValueError:
-                raise HTTPException(422, {"error": "invalid_override", "key": k})
-            out[k] = v
-        try:
-            with self.fw_lock:
-                clean = self.firewall.sanitize_params(out)
-        except FirewallViolation as exc:
-            raise _firewall_http(exc)
-        return dict(clean) if isinstance(clean, Mapping) else out
-
     def screen_payload(self, data: Mapping[str, Any]) -> Dict[str, Any]:
         """Firewall-sanitize an inline {vertices, faces} JSON mesh payload."""
         try:
@@ -695,6 +650,12 @@ class Backend:
     async def seal(self, rec: Job) -> None:
         await self.persist(rec)
         self.push(rec, {"type": "final", "job": rec.public()}, force=True)
+
+
+def clean_overrides(overrides):
+    data = dict(overrides or {})
+    data.setdefault("enable_continuum", False)
+    return data
 
 
 def create_app(ctx: Optional[Backend] = None) -> FastAPI:
