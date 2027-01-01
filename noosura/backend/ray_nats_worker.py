@@ -1,7 +1,7 @@
 """Distributed Ray Serve + NATS JetStream worker running StudioAutomator, with an exact single-node asyncio fallback."""
 from __future__ import annotations
 
-import asyncio, contextlib, dataclasses, gc, importlib.util, json, logging, os, re, socket, sys, threading, time, uuid
+import asyncio, contextlib, dataclasses, gc, importlib.util, json, logging, os, re, shutil, socket, sys, tempfile, threading, time, uuid
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
@@ -410,13 +410,35 @@ class StudioExecutor:
                 if free_gib < VRAM_GUARD_GIB:
                     ov["texture_resolution"] = min(int(ov.get("texture_resolution", 4096)), 2048)
                     LOG.info("VRAM guard: <%.0f GiB free, texture_resolution capped at 2048", VRAM_GUARD_GIB)
+            tmp_dir = None
+            _prev_tempdir = tempfile.tempdir
+            _prev_tmpdir_env = os.environ.get("TMPDIR")
             try:
+                # Use /dev/shm (tmpfs) for intermediate files when available, to cut disk I/O latency.
+                if os.path.isdir("/dev/shm"):
+                    tmp_dir = tempfile.mkdtemp(prefix="noosura_", dir="/dev/shm")
+                    tempfile.tempdir = tmp_dir
+                    os.environ["TMPDIR"] = tmp_dir
+                    LOG.info("using /dev/shm temp dir %r", tmp_dir)
                 LOG.info("producing asset name=%r (device=%r)", name, ov.get("device", "cuda"))
-                result = self._automator.produce(source, name=name, **ov)
+                if torch is not None:
+                    amp_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+                    with torch.inference_mode(), torch.amp.autocast("cuda", dtype=amp_dtype):
+                        result = self._automator.produce(source, name=name, **ov)
+                else:
+                    result = self._automator.produce(source, name=name, **ov)
                 LOG.info("production finished for %r", name)
                 return _jsonable(result.to_dict() if hasattr(result, "to_dict") else result)
             finally:
                 release_vram()
+                if tmp_dir is not None:
+                    with contextlib.suppress(OSError):
+                        shutil.rmtree(tmp_dir, ignore_errors=True)
+                    tempfile.tempdir = _prev_tempdir
+                    if _prev_tmpdir_env is None:
+                        os.environ.pop("TMPDIR", None)
+                    else:
+                        os.environ["TMPDIR"] = _prev_tmpdir_env
 
     def close(self) -> None:
         with self._lock:

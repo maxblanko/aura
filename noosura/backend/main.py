@@ -237,6 +237,26 @@ def _release_gpu() -> None:
         log.debug("release_vram skipped: %s", exc)
 
 
+def _cuda_warmup() -> None:
+    """Prime the CUDA context and warm the TF32/inductor code paths at boot (non-fatal)."""
+    import torch
+    if not torch.cuda.is_available():
+        return
+    device = torch.device("cuda", torch.cuda.current_device())
+    a = torch.randn(512, 512, device=device)
+    b = torch.randn(512, 512, device=device)
+    _ = torch.matmul(a, b)
+    torch.cuda.synchronize()
+    # Compile a trivial kernel so TorchInductor caches its kernels into TORCHINDUCTOR_CACHE_DIR at boot.
+    try:
+        compiled = torch.compile(lambda x: x * 2.0)
+        compiled(torch.randn(256, device=device))
+        torch.cuda.synchronize()
+    except Exception as exc:
+        log.debug("inductor warmup compile skipped: %s", exc)
+    torch.cuda.empty_cache()
+
+
 @lru_cache(maxsize=1)
 def _device_status() -> Dict[str, Any]:
     """Resolve accelerator status (cuda vs cpu) once per process for /healthz."""
@@ -412,6 +432,18 @@ class Backend:
                 _patch_build_rig_device()
             except Exception as exc:
                 log.warning("build_rig device patch failed: %s", exc)
+        # Enable GPU hardware accelerators (TF32, cuDNN benchmark, high-precision matmul) for any cloud GPU.
+        try:
+            import torch as _torch
+            if _torch.cuda.is_available():
+                _torch.backends.cuda.matmul.allow_tf32 = True
+                _torch.backends.cudnn.allow_tf32 = True
+                _torch.backends.cudnn.benchmark = True
+                _torch.set_float32_matmul_precision("high")
+                log.info("CUDA accelerators enabled (TF32/cudnn.benchmark/matmul=high) on %s",
+                         _torch.cuda.get_device_name(_torch.cuda.current_device()))
+        except Exception as exc:
+            log.warning("CUDA accelerator activation failed: %s", exc)
         try:
             base = WorkerConfig.from_env()
             roots = tuple(getattr(base, "input_roots", None) or ())
@@ -424,6 +456,12 @@ class Backend:
             await asyncio.to_thread(lambda: setattr(svc.local.executor, "_automator", svc.local.executor._build()))
 
             self.service = svc
+
+            # Safe CUDA warmup (non-fatal): prime the CUDA context and cache inductor kernels at boot.
+            try:
+                await asyncio.to_thread(_cuda_warmup)
+            except Exception as exc:
+                log.warning("CUDA warmup skipped: %s", exc)
         except Exception as exc:
             self.worker_error = f"{type(exc).__name__}: {exc}"[:300]
             log.exception("worker service failed to start; running degraded")
