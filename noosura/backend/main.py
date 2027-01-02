@@ -237,20 +237,48 @@ def _release_gpu() -> None:
         log.debug("release_vram skipped: %s", exc)
 
 
+def _arch_for_capability(cap: tuple) -> str:
+    """Map a CUDA (major, minor) compute capability to a marketing architecture name."""
+    major, minor = cap[0], cap[1]
+    if (major, minor) >= (10, 0):
+        return "Blackwell"
+    if (major, minor) >= (9, 0):
+        return "Hopper"
+    if (major, minor) >= (8, 9):
+        return "Ada"
+    if major >= 8:
+        return "Ampere"
+    if major >= 7:
+        return "Volta/Turing"
+    return f"sm_{major}{minor}"
+
+
 def _cuda_warmup() -> None:
-    """Prime the CUDA context and warm the TF32/inductor code paths at boot (non-fatal)."""
+    """Prime the CUDA context and warm the TF32/inductor/autocast code paths at boot (non-fatal)."""
     import torch
     if not torch.cuda.is_available():
         return
     device = torch.device("cuda", torch.cuda.current_device())
-    a = torch.randn(512, 512, device=device)
-    b = torch.randn(512, 512, device=device)
-    _ = torch.matmul(a, b)
-    torch.cuda.synchronize()
-    # Compile a trivial kernel so TorchInductor caches its kernels into TORCHINDUCTOR_CACHE_DIR at boot.
+    # Choose the mixed-precision dtype by architecture: bfloat16 on sm_80+ (Ampere/Ada/Hopper), else float16.
+    cap = torch.cuda.get_device_capability(device)
+    amp_dtype = torch.bfloat16 if cap[0] >= 8 else torch.float16
+    # Forward + backward pass under autocast with grad enabled, so the full matmul kernel
+    # family (TF32 + AMP) is JIT-warmed and cached before the first mesh arrives.
+    try:
+        with torch.enable_grad(), torch.amp.autocast("cuda", dtype=amp_dtype):
+            a = torch.randn(512, 512, device=device, requires_grad=True)
+            b = torch.randn(512, 512, device=device)
+            loss = torch.matmul(a, b).sum()
+            loss.backward()
+        torch.cuda.synchronize()
+    except Exception as exc:
+        log.debug("autocast warmup skipped: %s", exc)
+    # Compile a trivial kernel under autocast so TorchInductor caches its kernels into
+    # TORCHINDUCTOR_CACHE_DIR at boot (before any payload arrives).
     try:
         compiled = torch.compile(lambda x: x * 2.0)
-        compiled(torch.randn(256, device=device))
+        with torch.amp.autocast("cuda", dtype=amp_dtype):
+            compiled(torch.randn(256, device=device))
         torch.cuda.synchronize()
     except Exception as exc:
         log.debug("inductor warmup compile skipped: %s", exc)
@@ -425,6 +453,8 @@ class Backend:
     # ------------------------------------------------------------------ lifecycle
     @contextlib.asynccontextmanager
     async def lifespan(self, app: FastAPI) -> AsyncIterator[None]:
+        # Guard against VRAM fragmentation while rasterizing 4K texture maps.
+        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         for d in (self.uploads, self.jobs_dir):
             d.mkdir(parents=True, exist_ok=True)
         if not _noosura_patched:
@@ -435,13 +465,17 @@ class Backend:
         # Enable GPU hardware accelerators (TF32, cuDNN benchmark, high-precision matmul) for any cloud GPU.
         try:
             import torch as _torch
+            _torch.set_num_threads(max(1, min(16, os.cpu_count() or 4)))
             if _torch.cuda.is_available():
+                dev = _torch.cuda.current_device()
                 _torch.backends.cuda.matmul.allow_tf32 = True
                 _torch.backends.cudnn.allow_tf32 = True
                 _torch.backends.cudnn.benchmark = True
                 _torch.set_float32_matmul_precision("high")
-                log.info("CUDA accelerators enabled (TF32/cudnn.benchmark/matmul=high) on %s",
-                         _torch.cuda.get_device_name(_torch.cuda.current_device()))
+                cap = _torch.cuda.get_device_capability(dev)
+                props = _torch.cuda.get_device_properties(dev)
+                log.info("CUDA accelerators enabled (TF32/cudnn.benchmark/matmul=high) on %s [%s sm_%d%d, %.1f GiB VRAM]",
+                         props.name, _arch_for_capability(cap), cap[0], cap[1], props.total_memory / (1024 ** 3))
         except Exception as exc:
             log.warning("CUDA accelerator activation failed: %s", exc)
         try:
