@@ -1,7 +1,7 @@
 """Distributed Ray Serve + NATS JetStream worker running StudioAutomator, with an exact single-node asyncio fallback."""
 from __future__ import annotations
 
-import asyncio, contextlib, dataclasses, gc, importlib.util, json, logging, os, re, shutil, socket, sys, tempfile, threading, time, uuid
+import asyncio, concurrent.futures, contextlib, dataclasses, gc, importlib.util, json, logging, os, re, shutil, socket, sys, tempfile, threading, time, uuid
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
@@ -528,11 +528,19 @@ class TaskRunner:
             return artifacts
         await self._emit(spec, "uploading", "upload", 0.95, f"{len(files)} files")
         try:
-            for label, p in files.items():
-                if Path(p).is_file():
-                    key = self.store.key(spec["task_id"], Path(p).name)
-                    await asyncio.to_thread(self.store.upload_file, Path(p), key)
-                    artifacts[label] = self.store.uri(key)
+            pending = [(label, Path(p)) for label, p in files.items() if Path(p).is_file()]
+
+            def _upload_one(item: Tuple[str, Path]) -> Tuple[str, str]:
+                label, p = item
+                key = self.store.key(spec["task_id"], p.name)
+                self.store.upload_file(p, key)
+                return label, self.store.uri(key)
+
+            if pending:
+                # Upload the final .glb / .usdc / 4K maps concurrently instead of serially.
+                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                    for label, uri in pool.map(_upload_one, pending):
+                        artifacts[label] = uri
             manifest = self.store.key(spec["task_id"], "result.json")
             await asyncio.to_thread(self.store.put_json, manifest, {"task_id": spec["task_id"], "result": result, "artifacts": artifacts})
             artifacts["manifest"] = self.store.uri(manifest)
@@ -547,6 +555,11 @@ class TaskRunner:
         try:
             job_dir.mkdir(parents=True, exist_ok=True)
             result = await self._produce(spec, await asyncio.to_thread(self._materialize, spec["source"], spec), job_dir, t0)
+            # Release the CUDA cache right after produce() and before uploading artifacts,
+            # so uploads never contend with stale GPU allocations.
+            _torch = _cuda_torch()
+            if _torch is not None:
+                _torch.cuda.empty_cache()
             stages = result.get("stages") or []
             if isinstance(stages, Mapping):
                 stages = [{"name": k, **(v if isinstance(v, Mapping) else {"detail": v})} for k, v in stages.items()]

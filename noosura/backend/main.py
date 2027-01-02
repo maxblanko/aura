@@ -455,6 +455,10 @@ class Backend:
     async def lifespan(self, app: FastAPI) -> AsyncIterator[None]:
         # Guard against VRAM fragmentation while rasterizing 4K texture maps.
         os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+        # Cache compiled TorchInductor FX graphs and autotune decisions across restarts
+        # (set before any torch import) so 4K kernels skip recompilation on warm boots.
+        os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
+        os.environ.setdefault("TORCHINDUCTOR_AUTOTUNE_LOCAL_CACHE", "1")
         for d in (self.uploads, self.jobs_dir):
             d.mkdir(parents=True, exist_ok=True)
         if not _noosura_patched:
