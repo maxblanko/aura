@@ -8,7 +8,7 @@ WORKDIR /app
 
 # تثبيت مكتبات النظام الأساسية للـ 3D والعمليات الهندسية
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git curl libgl1 libglib2.0-0 ninja \
+    git curl libgl1 libglib2.0-0 ninja-build \
     && rm -rf /var/lib/apt/lists/*
 
 # نسخ وتثبيت مكتبات المشروع مرة واحدة أثناء بناء الصورة
