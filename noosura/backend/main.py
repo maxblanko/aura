@@ -37,6 +37,11 @@ from noosura.backend.ray_nats_worker import NoosuraWorkerService, WorkerConfig
 
 log = logging.getLogger("noosura.backend")
 
+# Default TorchInductor cache directory inside the container (RunPod Serverless has no
+# /runpod-volume without a Network Volume); FlashBoot snapshots this path so warm boots
+# skip recompiling the 4K studio kernels.
+_DEFAULT_TORCH_CACHE = "/opt/noosura_cache/torch_cache" if os.name == "posix" else str(Path(tempfile.gettempdir()) / "noosura_torch_cache")
+
 # Runtime device-patch guard: wraps noosura.architecture.active_inference_lagrangian.build_rig once per process.
 _noosura_patched = False
 
@@ -285,6 +290,47 @@ def _cuda_warmup() -> None:
     torch.cuda.empty_cache()
 
 
+def _studio_pipeline_warmup(svc: Any) -> None:
+    """Lightweight real-pipeline warmup: run a tiny 8-vertex/12-triangle cube through the actual
+    StudioAutomator once at boot, under enable_grad + autocast, so the genuine studio TorchInductor
+    kernels (PBR/continuum/planning/motion/evo) compile into TORCHINDUCTOR_CACHE_DIR before the
+    first user request. Non-fatal: any failure must never block startup."""
+    import torch
+    if not torch.cuda.is_available():
+        return
+    device = torch.device("cuda", torch.cuda.current_device())
+    cap = torch.cuda.get_device_capability(device)
+    amp_dtype = torch.bfloat16 if cap[0] >= 8 else torch.float16
+    tmp_obj = None
+    try:
+        # Minimal unit cube (8 vertices, 12 triangles) - small enough to keep every stage fast
+        # yet large enough to exercise the full ingest -> export code path.
+        cube_obj = (
+            "v -0.5 -0.5 -0.5\nv  0.5 -0.5 -0.5\nv  0.5  0.5 -0.5\nv -0.5  0.5 -0.5\n"
+            "v -0.5 -0.5  0.5\nv  0.5 -0.5  0.5\nv  0.5  0.5  0.5\nv -0.5  0.5  0.5\n"
+            "f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\n"
+            "f 2 3 7\nf 2 7 6\nf 3 4 8\nf 3 8 7\nf 4 1 5\nf 4 5 8\n"
+        )
+        tmp_dir = "/dev/shm" if os.path.isdir("/dev/shm") else tempfile.gettempdir()
+        fd, tmp_obj = tempfile.mkstemp(prefix="noosura_warmup_", suffix=".obj", dir=tmp_dir)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(cube_obj)
+        # The executor's produce() already wraps enable_grad + autocast internally; re-entering
+        # here keeps parity with the worker path and is harmless.
+        with torch.enable_grad(), torch.amp.autocast("cuda", dtype=amp_dtype):
+            svc.local.executor.produce(tmp_obj, name="warmup_cube", overrides={})
+        torch.cuda.synchronize()
+        log.info("studio pipeline warmup complete (kernels cached in %s)",
+                 os.environ.get("TORCHINDUCTOR_CACHE_DIR", _DEFAULT_TORCH_CACHE))
+    except Exception as exc:
+        log.debug("studio pipeline warmup skipped: %s", exc)
+    finally:
+        if tmp_obj:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_obj)
+        torch.cuda.empty_cache()
+
+
 @lru_cache(maxsize=1)
 def _device_status() -> Dict[str, Any]:
     """Resolve accelerator status (cuda vs cpu) once per process for /healthz."""
@@ -431,6 +477,7 @@ class Backend:
 
     def __init__(self) -> None:
         env = os.environ.get
+        os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", _DEFAULT_TORCH_CACHE)
         self.root = Path(env("NOOSURA_DATA_DIR") or Path(tempfile.gettempdir()) / "noosura_backend")
         self.uploads, self.jobs_dir = self.root / "uploads", self.root / "jobs"
         self.max_bytes = int(env("NOOSURA_MAX_UPLOAD_BYTES") or 512 << 20)
@@ -459,6 +506,7 @@ class Backend:
         # (set before any torch import) so 4K kernels skip recompilation on warm boots.
         os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
         os.environ.setdefault("TORCHINDUCTOR_AUTOTUNE_LOCAL_CACHE", "1")
+        os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", _DEFAULT_TORCH_CACHE)
         for d in (self.uploads, self.jobs_dir):
             d.mkdir(parents=True, exist_ok=True)
         if not _noosura_patched:
@@ -500,6 +548,14 @@ class Backend:
                 await asyncio.to_thread(_cuda_warmup)
             except Exception as exc:
                 log.warning("CUDA warmup skipped: %s", exc)
+
+            # Fast real-pipeline warmup (non-fatal): run a tiny cube through the actual
+            # StudioAutomator once so the genuine studio kernels compile into
+            # TORCHINDUCTOR_CACHE_DIR before the first user request arrives.
+            try:
+                await asyncio.to_thread(_studio_pipeline_warmup, svc)
+            except Exception as exc:
+                log.warning("studio pipeline warmup skipped: %s", exc)
         except Exception as exc:
             self.worker_error = f"{type(exc).__name__}: {exc}"[:300]
             log.exception("worker service failed to start; running degraded")
