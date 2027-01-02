@@ -423,7 +423,7 @@ class StudioExecutor:
                 LOG.info("producing asset name=%r (device=%r)", name, ov.get("device", "cuda"))
                 if torch is not None:
                     amp_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-                    with torch.inference_mode(), torch.amp.autocast("cuda", dtype=amp_dtype):
+                    with torch.enable_grad(), torch.amp.autocast("cuda", dtype=amp_dtype):
                         result = self._automator.produce(source, name=name, **ov)
                 else:
                     result = self._automator.produce(source, name=name, **ov)
